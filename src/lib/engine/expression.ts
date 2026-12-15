@@ -1,4 +1,5 @@
 import jsonata from "jsonata";
+import { toPlainJson } from "./context";
 import { EngineError } from "./types";
 
 export const MAX_EXPRESSION_LENGTH = 5000;
@@ -44,7 +45,9 @@ export async function evaluateExpression(
     );
   });
   try {
-    return await Promise.race([compiled.evaluate(data, bindings), timeout]);
+    // JSONata hands back null-prototype objects; normalise once here so every
+    // consumer (templates, transform/condition steps, persistence) sees plain data.
+    return toPlainJson(await Promise.race([compiled.evaluate(data, bindings), timeout]));
   } catch (err) {
     if (err instanceof EngineError) throw err;
     throw syntaxError(err);

@@ -1,9 +1,10 @@
-import { and, count, desc, eq, gte, inArray, like, lte, or } from "drizzle-orm";
+import { and, count, desc, eq, gte, inArray, lte, or, sql } from "drizzle-orm";
+import { nanoid } from "nanoid";
 import { z } from "zod";
 import { db } from "@/db";
 import { ensureSchema } from "@/db/bootstrap";
 import { outbox, runs, stepRuns, workflows } from "@/db/schema";
-import { cancelRun, EngineError, rerunRun, resumeRun, startRun } from "@/lib/engine";
+import { cancelRun, EngineError, listStepTypes, rerunRun, resumeRun, startRun } from "@/lib/engine";
 import { handleDemoRequest } from "@/lib/demo/handlers";
 import { seedDemoData, DEFAULT_WORKFLOWS } from "@/lib/seed/demo";
 import { validateDefinition, workflowMetaSchema } from "@/lib/validation";
@@ -83,7 +84,10 @@ async function handleStats(range: string) {
   const now = Date.now();
   const from = now - days * 86400000;
   const prevFrom = from - days * 86400000;
-  const current = await db.select().from(runs).where(gte(runs.createdAt, from));
+  const current = await db
+    .select({ status: runs.status, durationMs: runs.durationMs, createdAt: runs.createdAt })
+    .from(runs)
+    .where(gte(runs.createdAt, from));
   const previous = await db
     .select({ status: runs.status, durationMs: runs.durationMs })
     .from(runs)
@@ -153,7 +157,14 @@ async function listRuns(url: URL) {
   const workflowId = url.searchParams.get("workflowId");
   if (workflowId) conditions.push(eq(runs.workflowId, workflowId));
   const q = url.searchParams.get("q")?.trim();
-  if (q) conditions.push(or(like(runs.id, `%${q}%`), like(runs.workflowName, `%${q}%`)));
+  if (q) {
+    // Escape LIKE wildcards (with an explicit ESCAPE clause) so a search for
+    // "%" or "_" matches literally instead of matching everything.
+    const pattern = `%${q.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
+    conditions.push(
+      or(sql`${runs.id} LIKE ${pattern} ESCAPE '\\'`, sql`${runs.workflowName} LIKE ${pattern} ESCAPE '\\'`),
+    );
+  }
   const from = Number(url.searchParams.get("from"));
   if (Number.isFinite(from) && from > 0) conditions.push(gte(runs.createdAt, from));
   const to = Number(url.searchParams.get("to"));
@@ -207,7 +218,7 @@ async function route(method: string, seg: string[], url: URL, req: Request): Pro
       const result = validateDefinition(bodyObj.definition);
       if (!result.valid) return errorResponse("VALIDATION", "Workflow definition is invalid", 422, result.issues);
       const now = Date.now();
-      const id = `wf_${crypto.randomUUID().slice(0, 8)}`;
+      const id = `wf_${nanoid(10)}`;
       await db.insert(workflows).values({
         id,
         name: meta.data.name,
@@ -304,6 +315,12 @@ async function route(method: string, seg: string[], url: URL, req: Request): Pro
 
   if (root === "stats" && method === "GET") {
     return Response.json(await handleStats(url.searchParams.get("range") ?? "7d"));
+  }
+
+  if (root === "step-types" && method === "GET") {
+    return Response.json({
+      items: listStepTypes().map((s) => ({ type: s.type, label: s.label, icon: s.icon, description: s.description })),
+    });
   }
 
   if (root === "admin" && a === "reset-demo" && method === "POST") {

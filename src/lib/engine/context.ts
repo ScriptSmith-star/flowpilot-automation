@@ -142,3 +142,45 @@ export function jsonSize(value: unknown): number {
   const json = JSON.stringify(value ?? null);
   return Buffer.byteLength(json ?? "null", "utf8");
 }
+
+/**
+ * Deep-copies a value into plain JSON-shaped data (normal prototypes, no
+ * functions/undefined/cycles). This is load-bearing: JSONata returns
+ * null-prototype objects, and passing those straight to Drizzle crashes in
+ * its entity-type check (`Object.getPrototypeOf(v).constructor` on a null
+ * prototype). Normalising at the engine boundary keeps every persisted or
+ * returned value a boring plain object.
+ */
+export function toPlainJson(value: unknown): unknown {
+  // Top-level undefined stays undefined: template resolution relies on it to
+  // distinguish "unknown reference" (strict error) from an explicit null.
+  // Nested undefined values are dropped by the JSON round-trip below.
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  try {
+    return JSON.parse(JSON.stringify(value)) as unknown;
+  } catch {
+    // Circular structures / BigInts: rebuild by hand instead of throwing.
+    const seen = new WeakMap<object, unknown>();
+    const rebuild = (v: unknown): unknown => {
+      if (v === null || v === undefined) return null;
+      if (typeof v === "bigint") return v.toString();
+      if (typeof v === "function" || typeof v === "symbol") return null;
+      if (typeof v !== "object") return v;
+      if (v instanceof Date) return v.toISOString();
+      const hit = seen.get(v);
+      if (hit !== undefined) return hit;
+      if (Array.isArray(v)) {
+        const out: unknown[] = [];
+        seen.set(v, out);
+        for (const item of v) out.push(rebuild(item));
+        return out;
+      }
+      const out: Record<string, unknown> = {};
+      seen.set(v, out);
+      for (const [k, item] of Object.entries(v as Record<string, unknown>)) out[k] = rebuild(item);
+      return out;
+    };
+    return rebuild(value);
+  }
+}

@@ -1,9 +1,12 @@
+import { count } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import { db } from "@/db";
 import { ensureSchema } from "@/db/bootstrap";
 import { outbox, runs, stepRuns, workflows } from "@/db/schema";
 import { ratesFor } from "@/lib/demo/handlers";
-import type { LogEntry, RunStatus, StepDef, StepRunStatus, Trigger, WorkflowDefinition } from "@/lib/engine/types";
+import { createContext, maskSecrets } from "@/lib/engine/context";
+import { resolveTemplates } from "@/lib/engine/template";
+import type { LogEntry, RunStatus, StepRunStatus, Trigger, WorkflowDefinition } from "@/lib/engine/types";
 
 /* ------------------------------------------------------------------ */
 /* Reference workflows                                                  */
@@ -120,7 +123,9 @@ const W2: WorkflowDefinition = {
       id: "enrichProfile",
       name: "Enrich profile",
       type: "http_request",
-      config: { method: "GET", url: "https://randomuser.me/api/?inc=name,location&nat=us,gb" },
+      // Internal demo endpoint (offline): a deterministic profile stand-in.
+      // The fallback below is what a real outage would degrade to.
+      config: { method: "GET", url: "internal:/api/demo/profile?seed={{ steps.validateLead.output.email }}" },
       retry: { maxAttempts: 2, backoffMs: 400, backoff: "fixed" },
       timeoutMs: 5000,
       onError: "fallback",
@@ -378,7 +383,7 @@ function leadRun(
   const crmId = `echo_${nanoid(10)}`;
   const enrichment =
     kind === "partial"
-      ? failed("NETWORK_ERROR", "Network error calling randomuser.me: fetch failed", 2, 5100, {
+      ? failed("NETWORK_ERROR", "Network error calling profile enrichment: fetch failed", 2, 5100, {
           status: 0,
           headers: {},
           data: { results: [{ location: { city: "Unknown", country: "Unknown" } }] },
@@ -563,6 +568,15 @@ function buildPlan(): PlannedRun[] {
   return plan;
 }
 
+/** Seeds the demo data only when the workflows table is empty (fresh boot/Docker volume). */
+export async function seedIfEmpty(): Promise<boolean> {
+  await ensureSchema();
+  const [{ total }] = await db.select({ total: count() }).from(workflows);
+  if (total > 0) return false;
+  await seedDemoData();
+  return true;
+}
+
 /** Wipes demo data and re-creates the three workflows plus ~25 historical runs. Idempotent. */
 export async function seedDemoData(): Promise<{ workflows: number; runs: number }> {
   await ensureSchema();
@@ -598,7 +612,15 @@ export async function seedDemoData(): Promise<{ workflows: number; runs: number 
     let cursor = created + 80;
     const runStarted = cursor;
     let runFinished = cursor;
-    const stepRows = def.steps.map((step: StepDef, position: number) => {
+    // Replay templates against the planned outputs so seeded step rows carry
+    // *resolved* input, exactly like real runs (the UI labels it "Resolved input").
+    const ctx = createContext({
+      input: p.input,
+      stepIds: def.steps.map((s) => s.id),
+      run: { id: runId, startedAt: new Date(runStarted).toISOString(), workflowId: wf.id, trigger: p.trigger },
+    });
+    const stepRows: (typeof stepRuns.$inferInsert)[] = [];
+    for (const [position, step] of def.steps.entries()) {
       const plan = p.steps[step.id] ?? { status: "skipped" as const, skipReason: "previous step failed", ms: 0 };
       const ms = plan.ms ?? 100;
       const startedAt = plan.status === "skipped" && !plan.reused ? null : cursor;
@@ -617,7 +639,15 @@ export async function seedDemoData(): Promise<{ workflows: number; runs: number 
       if (plan.error && plan.status === "failed") {
         logs.push({ ts: startedAt ?? created, level: "error", message: `Attempt ${plan.attempts ?? 1} failed: ${plan.error.message}`, attempt: plan.attempts ?? 1 });
       }
-      return {
+      let resolvedInput: unknown = null;
+      if (plan.status !== "skipped") {
+        try {
+          resolvedInput = maskSecrets(await resolveTemplates(step.config, ctx, "lenient"));
+        } catch {
+          resolvedInput = step.config;
+        }
+      }
+      const row = {
         id: `step_${nanoid(10)}`,
         runId,
         stepId: step.id,
@@ -629,7 +659,7 @@ export async function seedDemoData(): Promise<{ workflows: number; runs: number 
         skipReason: plan.skipReason ?? null,
         attempt: plan.attempts ?? (plan.status === "skipped" ? 0 : 1),
         maxAttempts: step.retry?.maxAttempts ?? 1,
-        input: step.config,
+        input: resolvedInput,
         output: plan.status === "skipped" ? null : (plan.output ?? null),
         error: plan.error ?? null,
         logs,
@@ -638,7 +668,14 @@ export async function seedDemoData(): Promise<{ workflows: number; runs: number 
         finishedAt,
         durationMs: startedAt === null ? 0 : ms,
       };
-    });
+      stepRows.push(row);
+      ctx.steps[step.id] = {
+        output: plan.status === "skipped" ? null : (plan.output ?? null),
+        status: plan.status,
+        attempts: plan.attempts ?? (plan.status === "skipped" ? 0 : 1),
+        error: plan.error ?? null,
+      };
+    }
 
     const finished = p.status === "queued" ? null : runFinished;
     const parentId = p.rerunOfKey ? runIdByKey.get(p.rerunOfKey) ?? null : null;

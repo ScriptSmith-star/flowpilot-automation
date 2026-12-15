@@ -10,9 +10,14 @@ export const DEFAULT_DATABASE_URL = "file:./data/flowpilot.db";
 export function resolveDatabaseUrl(): string {
   const raw = process.env.DATABASE_URL?.trim() || DEFAULT_DATABASE_URL;
   if (raw.startsWith("file:")) {
-    const abs = path.resolve(process.cwd(), raw.slice("file:".length));
-    mkdirSync(path.dirname(abs), { recursive: true });
-    return `file:${abs}`;
+    // libsql resolves relative file: paths against the process cwd itself;
+    // we only need to make sure the directory exists. (Avoiding
+    // path.resolve(process.cwd(), …) also keeps Turbopack from tracing the
+    // whole project into the standalone output.)
+    const rel = raw.slice("file:".length);
+    const dir = path.dirname(rel);
+    if (dir && dir !== ".") mkdirSync(dir, { recursive: true });
+    return raw;
   }
   return raw;
 }

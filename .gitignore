@@ -34,3 +34,12 @@ data/
 
 # venv
 .venv/
+
+# coverage + python
+coverage/
+__pycache__/
+*.pyc
+.pytest_cache/
+htmlcov/
+python-service/.venv/
+*.egg-info/

@@ -1,7 +1,7 @@
 import { asc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { runs, stepRuns } from "@/db/schema";
-import { createContext, jsonSize, maskSecrets } from "./context";
+import { createContext, jsonSize, maskSecrets, toPlainJson } from "./context";
 import { truthy } from "./expression";
 import { getStepType, type StepHelpers } from "./registry";
 import { evaluateStrict, resolveTemplates } from "./template";
@@ -184,9 +184,17 @@ async function runStep(
     return writeChain;
   };
 
-  const failStep = async (error: StepError, attempts: number, startMs: number): Promise<StepOutcome> => {
+  const failStep = async (
+    error: StepError,
+    attempts: number,
+    startMs: number,
+    actualOutput?: unknown,
+  ): Promise<StepOutcome> => {
     await writeChain;
-    const fallback = onError === "fallback" ? (step.fallbackOutput ?? null) : null;
+    // A `decide()` failure (e.g. condition=false with onFalse:"fail") keeps the
+    // step's real output for inspection instead of discarding it for a fallback.
+    const fallback =
+      actualOutput !== undefined ? toPlainJson(actualOutput) : onError === "fallback" ? toPlainJson(step.fallbackOutput ?? null) : null;
     const now = Date.now();
     await patchStep(row.id, {
       status: "failed",
@@ -309,6 +317,9 @@ async function runStep(
         });
       },
     });
+    // Defence in depth: never persist or hand downstream a non-plain value
+    // (e.g. a null-prototype object from an expression) — Drizzle chokes on those.
+    output = toPlainJson(output) ?? null;
     const size = jsonSize(output);
     if (size > MAX_OUTPUT_BYTES) {
       throw new EngineError("OUTPUT_TOO_LARGE", `Step output is ${size} bytes; the limit is ${MAX_OUTPUT_BYTES}`, {
@@ -354,7 +365,7 @@ async function runStep(
   const decision = stepType.decide ? stepType.decide(config, output, step.name) : { flow: "continue" as const };
   if (decision.flow === "continue") return { kind: "success" };
   if (decision.flow === "skip_remaining") return { kind: "flow-skip", reason: decision.reason };
-  return failStep({ code: decision.code, message: decision.reason }, attemptsMade, startMs);
+  return failStep({ code: decision.code, message: decision.reason }, attemptsMade, startMs, output);
 }
 
 /** Failure before the step started running (config/template errors). Persists the attempted input. */
@@ -367,7 +378,7 @@ async function failStepEarly(
   startMs: number,
 ): Promise<StepOutcome> {
   const onError: OnError = step.onError ?? "stop";
-  const fallback = onError === "fallback" ? (step.fallbackOutput ?? null) : null;
+  const fallback = onError === "fallback" ? toPlainJson(step.fallbackOutput ?? null) : null;
   const now = Date.now();
   await patchStep(row.id, {
     status: "failed",
@@ -400,7 +411,7 @@ export async function resolveOutput(map: Record<string, string>, ctx: EngineCont
   const out: Record<string, unknown> = {};
   for (const [key, template] of Object.entries(map)) {
     try {
-      out[key] = await resolveTemplates(template, ctx, "lenient");
+      out[key] = toPlainJson(await resolveTemplates(template, ctx, "lenient")) ?? null;
     } catch {
       out[key] = null;
     }
@@ -439,6 +450,14 @@ export async function executeRun(runId: string): Promise<void> {
 
   try {
     await patchRun(runId, { status: "running", startedAt: startedMs, finishedAt: null, durationMs: null });
+
+    // Cancelled while queued (e.g. dequeued by pump() but not yet executing):
+    // skip everything up-front instead of running steps just to stop after the first.
+    if (await isCancelRequested(runId)) {
+      controller.abort();
+      cancelled = true;
+      haltReason = "cancelled";
+    }
 
     for (const step of def.steps) {
       const row = rowByStep.get(step.id);

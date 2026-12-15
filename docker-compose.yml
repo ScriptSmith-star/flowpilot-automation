@@ -1,0 +1,32 @@
+# One-command standalone install:
+#   docker compose up --build
+# FlowPilot:        http://localhost:3000  (auto-seeds demo data on first boot)
+# Python analytics: http://localhost:8000/docs  (FastAPI OpenAPI UI)
+#
+# Both services share one named volume. The Python service only ever opens
+# the database read-only (SQLite mode=ro); the main app owns all writes.
+
+services:
+  flowpilot:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      DEMO_MODE: "true"
+      DATABASE_URL: file:/app/data/flowpilot.db
+    volumes:
+      - flowpilot-data:/app/data
+
+  analytics:
+    build: ./python-service
+    ports:
+      - "8000:8000"
+    environment:
+      FLOWPILOT_DB: /data/flowpilot.db
+    volumes:
+      - flowpilot-data:/data
+    depends_on:
+      - flowpilot
+
+volumes:
+  flowpilot-data:
