@@ -349,3 +349,64 @@ describe("engine end-to-end (offline demo paths)", () => {
     expect(gate?.output).toEqual({ result: false });
   });
 });
+
+describe("engine failure modes", () => {
+  it("a step exceeding timeoutMs fails with TIMEOUT (no retry at maxAttempts=1)", async () => {
+    const { workflows } = await import("@/db/schema");
+    await db.insert(workflows).values({
+      id: "wf_test_timeout",
+      name: "Timeout probe",
+      description: "",
+      icon: "timer",
+      version: 1,
+      definition: {
+        inputs: [],
+        steps: [
+          {
+            id: "slow",
+            name: "Slow call",
+            type: "http_request",
+            config: { method: "GET", url: "internal:/api/demo/slow?ms=3000" },
+            timeoutMs: 150,
+          },
+        ],
+        output: {},
+      },
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+    const { runId } = await startRun("wf_test_timeout", {});
+    const run = await waitForRun(runId);
+    expect(run.status).toBe("failed");
+    const steps = await db.select().from(stepRuns).where(eq(stepRuns.runId, runId));
+    expect(steps.find((s) => s.stepId === "slow")?.error?.code).toBe("TIMEOUT");
+  });
+});
+
+describe("input validation edge cases", () => {
+  const fields = [
+    { name: "site", label: "Site", type: "url" as const, required: true },
+    { name: "agree", label: "Agree", type: "boolean" as const, required: false },
+    { name: "plan", label: "Plan", type: "select" as const, required: true, options: ["free", "pro"] },
+    { name: "count", label: "Count", type: "number" as const, required: false },
+  ];
+
+  it("accepts https url, boolean string and valid select", () => {
+    const ok = validateRunInput(fields, { site: " https://example.com/x ", agree: "TRUE", plan: "pro", count: "3.5" });
+    expect(ok.errors).toEqual({});
+    expect(ok.values).toEqual({ site: "https://example.com/x", agree: true, plan: "pro", count: 3.5 });
+  });
+
+  it("rejects non-http url, bad boolean and unknown select option", () => {
+    const bad = validateRunInput(fields, { site: "ftp://example.com", agree: "yes", plan: "enterprise" });
+    expect(Object.keys(bad.errors).sort()).toEqual(["agree", "plan", "site"]);
+    expect(bad.values.agree).toBeNull();
+  });
+
+  it("rejects malformed url and ignores optional empties", () => {
+    const bad = validateRunInput(fields, { site: "not a url", plan: "free", agree: 0, count: "" });
+    expect(Object.keys(bad.errors)).toEqual(["site"]);
+    expect(bad.values.agree).toBe(false);
+    expect(bad.values.count).toBeNull();
+  });
+});

@@ -13,6 +13,22 @@ Three showcase workflows ship seeded: a daily FX report, lead scoring with a con
 and a resilient-API demo that retries a flaky call, degrades gracefully, and can be resumed
 from the exact failed step — reusing everything that already succeeded.
 
+![FlowPilot demo tour](docs/demo/flowpilot-demo.gif)
+
+▶️ **Watch the tour:** [docs/demo/flowpilot-demo.mp4](docs/demo/flowpilot-demo.mp4) (~50 s, rendered from
+live API output) · 📋 [live-demo script & narration](docs/DEMO.md) · ✅ [rubric coverage](docs/RUBRIC.md)
+
+## Three real projects, one engine
+
+| # | Project | What it proves | Run it |
+| --- | --- | --- | --- |
+| 1 | **Daily Currency Report** (`wf_currency_report`) | Data pipeline + reporting: fetch FX rates, pick targets, threshold alert, simulated email report | Workflows → sample *USD majors* |
+| 2 | **New Lead Processing** (`wf_new_lead`) | Business automation: lead scoring (email domain, budget, company), condition gate, offline enrichment, CRM echo record | Workflows → sample *Hot lead* / *Unqualified lead* |
+| 3 | **Resilient API Demo** (`wf_resilient_api`) | Integration reliability: retries with exponential backoff, `continue-on-error`, stop-on-error, resume from failed step | Workflows → scenarios `recovers-after-retries` / `fails-hard` |
+
+Each runs fully offline against the built-in `/api/demo/…` endpoints; every step's input,
+output, error and attempts are persisted and inspectable.
+
 ## Quick start
 
 ```bash
@@ -27,7 +43,9 @@ boot when the database is empty.
 | Script | What it does |
 | --- | --- |
 | `npm run dev` / `npm run build` + `npm start` | Develop / production server |
-| `npm test` | Vitest suite (engine + API, 49 tests) |
+| `npm test` | Vitest suite (engine + API, 53 tests) |
+| `npm run test:coverage` | Same, with v8 coverage for `src/lib` + `src/db` (~82% statements) |
+| `pytest` (in `python-service/`) | Python service: processing core + API tests (17) |
 | `npm run lint` · `npm run typecheck` | ESLint · `tsc --noEmit` |
 | `npm run smoke` | End-to-end API check against a running server (`SMOKE_BASE_URL` to override) |
 | `npm run seed` · `npm run db:push` | (Re)load demo data · sync SQLite schema via Drizzle |
@@ -54,6 +72,7 @@ flowchart LR
   ENG --> TPL[Template + JSONata]
   ENG --> SSRF[SSRF-safe fetch]
   ENG --> DB[(SQLite via libsql + Drizzle)]
+  PY[Python analytics<br/>FastAPI + CLI, read-only] -.->|mode=ro| DB
   REG --> STEPS[http_request · transform · condition · delay · notify · log]
   BOOT[instrumentation.ts] --> DB
   BOOT --> REC[Startup recovery]
@@ -105,6 +124,41 @@ curl -s -X POST localhost:3000/api/workflows/wf_resilient_api/run -H 'content-ty
 curl -s localhost:3000/api/runs?status=failed
 ```
 
+## Python analytics service
+
+[`python-service/`](python-service/README.md) is a dependency-light **Python 3.11 + FastAPI**
+companion that does the data-processing side of the project — over the *same* SQLite database,
+opened read-only (`mode=ro`, so it can never mutate app data):
+
+- `GET /stats?days=7` — run-history KPIs: totals, success rate, per-workflow breakdown, p95 duration, top step failures
+- `POST /analyze/runs` — summarise run rows supplied in the request
+- `POST /data/clean` — trim / lowercase emails / coerce numeric strings / drop invalid emails / dedupe by key, with counts
+- `POST /fx/convert` — currency conversion over a per-USD rate table
+- CLI: `flowpilot-analytics report --db data/flowpilot.db` (Markdown or JSON)
+
+```bash
+cd python-service && python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements-dev.txt
+FLOWPILOT_DB=../data/flowpilot.db uvicorn flowpilot_analytics.app:app --port 8000
+pytest   # 17 tests
+```
+
+All errors use the same `{error: {code, message}}` envelope as the main API (including
+`503 DATABASE_UNAVAILABLE` when the DB file is missing).
+
+## Project documents
+
+| Document | Contents |
+| --- | --- |
+| [`docs/RUBRIC.md`](docs/RUBRIC.md) | The 100-point evaluation checklist, mapped item-by-item to evidence in this repo |
+| [`docs/PROJECT_PLAN.md`](docs/PROJECT_PLAN.md) | Scope (in/out), phases with acceptance criteria, three-point (PERT) time estimates, risks |
+| [`docs/PROPOSAL.md`](docs/PROPOSAL.md) | A bespoke technical proposal: client pains → FlowPilot capabilities → architecture → delivery plan |
+| [`docs/DEMO.md`](docs/DEMO.md) | Live-demo script (10 min) + video storyboard & narration |
+| [`docs/ERROR_HANDLING.md`](docs/ERROR_HANDLING.md) | Error-code catalog, retry/timeout semantics, recovery paths |
+| [`SECURITY.md`](SECURITY.md) | Threat model, SSRF/masking/limits controls, data-handling & confidentiality notes |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Setup, quality gates, PR checklist |
+| [`docs/AUDIT.md`](docs/AUDIT.md) | The pre-release audit (bugs found, fixes, before/after scores) |
+
 ## Project layout
 
 ```text
@@ -116,9 +170,11 @@ src/lib/validation/ definition schema + semantic checks (references, URLs, dupli
 src/lib/seed/       the three reference workflows + deterministic demo history
 src/lib/demo/       offline demo endpoints (also used by the test-suite mock)
 src/db/             Drizzle schema, zero-config bootstrap, seed entrypoint
+python-service/     FastAPI analytics + CLI over the same DB (read-only) · 17 pytest tests
 scripts/smoke.ts    end-to-end API smoke test (npm run smoke)
-tests/              engine tests + API-handler tests (49 tests)
-docs/AUDIT.md       the pre-release audit: bugs found, fixes, before/after scores
+tests/              engine tests + API-handler tests (53 tests)
+docs/               RUBRIC · PROJECT_PLAN · PROPOSAL · DEMO · ERROR_HANDLING · AUDIT
+docs/demo/          demo video (MP4 + GIF) and its reproducible renderer (render_video.py)
 ```
 
 ## Deployment
@@ -129,6 +185,12 @@ It is **not compatible with serverless platforms** such as Vercel, because queue
 ```bash
 docker build -t flowpilot .
 docker run -p 3000:3000 -v flowpilot-data:/app/data flowpilot
+```
+
+…or the whole stack (app + Python analytics sharing one volume) with one command:
+
+```bash
+docker compose up --build   # FlowPilot :3000 · analytics :8000/docs
 ```
 
 The container exposes a healthcheck on `/api/health`, keeps SQLite in the `/app/data` volume, and
