@@ -7,7 +7,7 @@ import { runs, stepRuns } from "@/db/schema";
 import { eq } from "drizzle-orm";
 import { handleDemoRequest } from "@/lib/demo/handlers";
 import { DEFAULT_WORKFLOWS, seedDemoData } from "@/lib/seed/demo";
-import { startRun, resumeRun, EngineError } from "@/lib/engine";
+import { startRun, resumeRun, EngineError, evaluateExpression } from "@/lib/engine";
 import { createContext, validateRunInput, maskSecrets } from "@/lib/engine/context";
 import { resolveTemplates, parseTemplate } from "@/lib/engine/template";
 import { computeBackoffMs, runWithRetry } from "@/lib/engine/retry";
@@ -269,5 +269,83 @@ describe("engine end-to-end", () => {
     await expect(startRun("wf_new_lead", { fullName: "", email: "nope" })).rejects.toMatchObject({
       code: "INPUT_INVALID",
     });
+  });
+});
+
+describe("plain-json normalisation (regression: JSONata null-prototype crash)", () => {
+  it("evaluateExpression returns plain-prototype objects", async () => {
+    const ctx = createContext({
+      input: { n: 2 },
+      stepIds: ["a"],
+      run: { id: "run_x", startedAt: new Date().toISOString(), workflowId: "wf", trigger: "manual" },
+    });
+    const out = (await evaluateExpression("{ 'v': input.n, 'nested': { 'w': [1, { 'z': true }] } }", ctx, {
+      input: ctx.input,
+      steps: ctx.steps,
+      run: ctx.run,
+    })) as Record<string, unknown>;
+    expect(Object.getPrototypeOf(out)).toBe(Object.prototype);
+    const nested = out.nested as Record<string, unknown>;
+    expect(Object.getPrototypeOf(nested)).toBe(Object.prototype);
+    expect(Object.getPrototypeOf((nested.w as unknown[])[1])).toBe(Object.prototype);
+  });
+
+  it("toPlainJson strips null prototypes and keeps undefined top-level", async () => {
+    const { toPlainJson } = await import("@/lib/engine/context");
+    const weird: Record<string, unknown> = Object.create(null);
+    weird.a = 1;
+    const plain = toPlainJson(weird) as Record<string, unknown>;
+    expect(Object.getPrototypeOf(plain)).toBe(Object.prototype);
+    expect(plain).toEqual({ a: 1 });
+    expect(toPlainJson(undefined)).toBeUndefined();
+    expect(toPlainJson(null)).toBeNull();
+  });
+});
+
+describe("engine end-to-end (offline demo paths)", () => {
+  it("W2 hot lead completes fully offline and writes two outbox messages", async () => {
+    const { runId } = await startRun("wf_new_lead", {
+      fullName: "Sara Whitman",
+      email: "sara@northwind.io",
+      company: "Northwind",
+      budget: 12000,
+    });
+    const run = await waitForRun(runId);
+    expect(run.status).toBe("success");
+    expect(run.output).toMatchObject({ qualified: true, tier: "hot", welcomeSent: true });
+    const steps = await db.select().from(stepRuns).where(eq(stepRuns.runId, runId));
+    expect(steps.find((s) => s.stepId === "enrichProfile")?.status).toBe("success");
+    const { outbox } = await import("@/db/schema");
+    const messages = await db.select().from(outbox).where(eq(outbox.runId, runId));
+    expect(messages).toHaveLength(2);
+  });
+
+  it("condition onFalse=fail preserves the step output for inspection", async () => {
+    const { workflows } = await import("@/db/schema");
+    await db.insert(workflows).values({
+      id: "wf_test_condfail",
+      name: "Condition fail probe",
+      description: "",
+      icon: "workflow",
+      version: 1,
+      definition: {
+        inputs: [],
+        steps: [
+          { id: "gate", name: "Gate", type: "condition", config: { expression: "false", onFalse: "fail" } },
+          { id: "never", name: "Never runs", type: "log", config: { message: "hi" } },
+        ],
+        output: {},
+      },
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+    const { runId } = await startRun("wf_test_condfail", {});
+    const run = await waitForRun(runId);
+    expect(run.status).toBe("failed");
+    const steps = await db.select().from(stepRuns).where(eq(stepRuns.runId, runId));
+    const gate = steps.find((s) => s.stepId === "gate");
+    expect(gate?.status).toBe("failed");
+    expect(gate?.error?.code).toBe("CONDITION_FALSE");
+    expect(gate?.output).toEqual({ result: false });
   });
 });

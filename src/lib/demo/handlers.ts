@@ -68,6 +68,24 @@ export async function handleDemoRequest(req: Request, segments: string[]): Promi
     case "always-fail": {
       return json({ error: "simulated permanent failure" }, 500);
     }
+    case "profile": {
+      // Deterministic stand-in for an enrichment API (keeps the lead workflow
+      // fully offline). Seed chosen by the `seed` query param, like the real thing.
+      if (req.method !== "GET") return json({ error: "method not allowed" }, 405);
+      const seed = url.searchParams.get("seed") ?? "demo";
+      let h = 0;
+      for (const ch of seed) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+      const cities = [
+        ["Seattle", "United States"],
+        ["Austin", "United States"],
+        ["Berlin", "Germany"],
+        ["Toronto", "Canada"],
+        ["Amsterdam", "Netherlands"],
+        ["London", "United Kingdom"],
+      ] as const;
+      const [city, country] = cities[h % cities.length];
+      return json({ seed, results: [{ location: { city, country } }] });
+    }
     case "echo": {
       if (req.method !== "POST") return json({ error: "method not allowed" }, 405);
       const body: unknown = await req.json().catch(() => null);

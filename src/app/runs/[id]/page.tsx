@@ -13,6 +13,7 @@ import {
   PrimaryButton,
   StatusBadge,
   StepIcon,
+  copyText,
   fetcher,
   fmtDuration,
   fmtTime,
@@ -169,7 +170,7 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
           <span className="font-mono">{run.id}</span>
           <button
             className="text-[#6366F1] hover:underline"
-            onClick={() => navigator.clipboard?.writeText(run.id)}
+            onClick={async () => setMessage((await copyText(run.id)) ? "Run id copied." : "Copy failed — clipboard unavailable here.")}
           >
             Copy id
           </button>
@@ -197,7 +198,13 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
               Cancel run
             </GhostButton>
           )}
-          <GhostButton onClick={() => navigator.clipboard?.writeText(JSON.stringify(run, null, 2))}>Copy run as JSON</GhostButton>
+          <GhostButton
+            onClick={async () =>
+              setMessage((await copyText(JSON.stringify(run, null, 2))) ? "Run copied as JSON." : "Copy failed — clipboard unavailable here.")
+            }
+          >
+            Copy run as JSON
+          </GhostButton>
         </div>
         {message && (
           <p role="status" className="text-sm text-[#6366F1]">

@@ -17,12 +17,14 @@ ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
     PORT=3000 \
     HOSTNAME=0.0.0.0 \
+    DEMO_MODE=true \
     DATABASE_URL=file:/app/data/flowpilot.db
 RUN mkdir -p /app/data && chown -R node:node /app/data
 COPY --from=build --chown=node:node /app/.next/standalone ./
 COPY --from=build --chown=node:node /app/.next/static ./.next/static
 COPY --from=build --chown=node:node /app/public ./public
-COPY --from=build --chown=node:node /app/src/db/seed.ts ./src/db/seed.ts
+# No seed step needed in the image: with DEMO_MODE=true the server seeds the
+# demo workflows + history automatically when the database is empty.
 VOLUME ["/app/data"]
 USER node
 EXPOSE 3000

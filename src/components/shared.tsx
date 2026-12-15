@@ -1,7 +1,20 @@
 "use client";
 
-import { Ban, CheckCircle2, Circle, Loader2, RotateCw, SkipForward, XCircle } from "lucide-react";
-import { useEffect, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import {
+  Banknote,
+  Ban,
+  CheckCircle2,
+  Circle,
+  Inbox,
+  Loader2,
+  RotateCw,
+  ShieldCheck,
+  SkipForward,
+  UserPlus,
+  Workflow,
+  XCircle,
+} from "lucide-react";
+import { useEffect, useState, type ButtonHTMLAttributes, type ComponentType, type ReactNode } from "react";
 
 export class ApiRequestError extends Error {
   status: number;
@@ -20,15 +33,43 @@ export async function fetcher<T = unknown>(url: string): Promise<T> {
   return body as T;
 }
 
-export async function postJson<T = unknown>(url: string, body?: unknown): Promise<T> {
+async function sendJson<T>(method: string, url: string, body?: unknown): Promise<T> {
   const res = await fetch(url, {
-    method: "POST",
+    method,
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body ?? {}),
   });
   const json = (await res.json().catch(() => ({}))) as { error?: { message?: string; details?: unknown } } & T;
   if (!res.ok) throw new ApiRequestError(json.error?.message ?? `Request failed (${res.status})`, res.status, json.error?.details);
   return json;
+}
+
+export function postJson<T = unknown>(url: string, body?: unknown): Promise<T> {
+  return sendJson<T>("POST", url, body);
+}
+
+export function putJson<T = unknown>(url: string, body?: unknown): Promise<T> {
+  return sendJson<T>("PUT", url, body);
+}
+
+export async function deleteJson<T = unknown>(url: string): Promise<T> {
+  const res = await fetch(url, { method: "DELETE" });
+  const json = (await res.json().catch(() => ({}))) as { error?: { message?: string; details?: unknown } } & T;
+  if (!res.ok) throw new ApiRequestError(json.error?.message ?? `Request failed (${res.status})`, res.status, json.error?.details);
+  return json;
+}
+
+/** Copy helper with an honest result (clipboard is unavailable in some contexts). */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    /* fall through */
+  }
+  return false;
 }
 
 export const STATUS_META: Record<string, { label: string; cls: string; dot: string }> = {
@@ -87,11 +128,77 @@ export function fmtTime(ms?: number | null): string {
 
 export function timeAgo(ms?: number | null): string {
   if (!ms) return "—";
-  const abs = Math.abs(Date.now() - ms);
-  if (abs < 60000) return "just now";
-  if (abs < 3600000) return `${Math.floor(abs / 60000)} min ago`;
-  if (abs < 86400000) return `${Math.floor(abs / 3600000)} h ago`;
-  return `${Math.floor(abs / 86400000)} d ago`;
+  const diff = Date.now() - ms;
+  const abs = Math.abs(diff);
+  const suffix = diff < 0 ? "from now" : "ago";
+  if (abs < 45000) return "just now";
+  if (abs < 3600000) {
+    const n = Math.floor(abs / 60000);
+    return `${n} min ${suffix}`;
+  }
+  if (abs < 86400000) {
+    const n = Math.floor(abs / 3600000);
+    return `${n} h ${suffix}`;
+  }
+  const n = Math.floor(abs / 86400000);
+  return `${n} d ${suffix}`;
+}
+
+const WORKFLOW_ICONS: Record<string, ComponentType<{ className?: string }>> = {
+  banknote: Banknote,
+  "user-plus": UserPlus,
+  "shield-check": ShieldCheck,
+  workflow: Workflow,
+};
+
+export function WorkflowIcon({ icon, className = "h-5 w-5" }: { icon: string; className?: string }) {
+  const Icon = WORKFLOW_ICONS[icon] ?? Workflow;
+  return <Icon className={className} aria-hidden />;
+}
+
+export function PageHeader({
+  title,
+  subtitle,
+  children,
+}: {
+  title: string;
+  subtitle?: string;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="flex flex-wrap items-start justify-between gap-4">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
+        {subtitle && <p className="mt-1 text-sm text-[#6B7189] dark:text-[#8A90AB]">{subtitle}</p>}
+      </div>
+      {children && <div className="flex flex-wrap items-center gap-2">{children}</div>}
+    </div>
+  );
+}
+
+export function EmptyState({
+  title,
+  text,
+  children,
+}: {
+  title: string;
+  text?: string;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="flex flex-col items-center gap-2 px-6 py-12 text-center">
+      <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#6366F1]/10 text-[#6366F1]">
+        <Inbox className="h-6 w-6" aria-hidden />
+      </span>
+      <p className="mt-1 font-medium">{title}</p>
+      {text && <p className="max-w-sm text-sm text-[#6B7189] dark:text-[#8A90AB]">{text}</p>}
+      {children}
+    </div>
+  );
+}
+
+export function Skeleton({ className = "" }: { className?: string }) {
+  return <div className={`animate-pulse rounded-2xl bg-[#E7E9F2] dark:bg-[#23283F] ${className}`} aria-hidden />;
 }
 
 /** Current time that re-renders every 250 ms while `active` (for live timers). */
