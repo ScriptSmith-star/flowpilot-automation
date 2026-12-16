@@ -45,7 +45,8 @@ boot when the database is empty.
 | `npm run dev` / `npm run build` + `npm start` | Develop / production server |
 | `npm test` | Vitest suite (engine + API, 53 tests) |
 | `npm run test:coverage` | Same, with v8 coverage for `src/lib` + `src/db` (~82% statements) |
-| `pytest` (in `python-service/`) | Python service: processing core + API tests (17) |
+| `pytest` (in `python-service/`) | Python analytics service: processing core + API tests (17) |
+| `pytest` (in `signalforge/`) | SignalForge extraction module: unit + crawl-scenario tests (24, offline demo server) |
 | `npm run lint` · `npm run typecheck` | ESLint · `tsc --noEmit` |
 | `npm run smoke` | End-to-end API check against a running server (`SMOKE_BASE_URL` to override) |
 | `npm run seed` · `npm run db:push` | (Re)load demo data · sync SQLite schema via Drizzle |
@@ -146,6 +147,26 @@ pytest   # 17 tests
 All errors use the same `{error: {code, message}}` envelope as the main API (including
 `503 DATABASE_UNAVAILABLE` when the DB file is missing).
 
+## SignalForge (data extraction module)
+
+[`signalforge/`](signalforge/README.md) is FlowPilot's scraping/extraction module — same
+project, separate `pip install -e .`, no Node needed. It crawls public/authorized pages,
+extracts structured records (books, JSON-LD products, tables, RSS, articles), dedupes them
+(canonical URL + content hash in SQLite), and emits a data-quality report (field
+completeness, errors by code). Fetching is defensive by design: timeouts with bounded
+retries, `robots.txt` respect, private-host blocking, and per-page error isolation so one
+bad page never kills a crawl.
+
+```bash
+cd signalforge && python3 -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev]"
+signalforge demo     # six offline scenarios against a localhost demo server + quality report
+pytest               # 24 tests (unit + scenarios, no external network)
+```
+
+The demo/test data is local and authorized only — see [`signalforge/README.md`](signalforge/README.md)
+for the `scrape`/`report` CLI (CSS selectors, `--allow-private-hosts` for local targets).
+
 ## Project documents
 
 | Document | Contents |
@@ -171,6 +192,7 @@ src/lib/seed/       the three reference workflows + deterministic demo history
 src/lib/demo/       offline demo endpoints (also used by the test-suite mock)
 src/db/             Drizzle schema, zero-config bootstrap, seed entrypoint
 python-service/     FastAPI analytics + CLI over the same DB (read-only) · 17 pytest tests
+signalforge/        scraping/extraction module: resilient crawler, dedupe, quality reports · 24 pytest tests
 scripts/smoke.ts    end-to-end API smoke test (npm run smoke)
 tests/              engine tests + API-handler tests (53 tests)
 docs/               RUBRIC · PROJECT_PLAN · PROPOSAL · DEMO · ERROR_HANDLING · AUDIT
