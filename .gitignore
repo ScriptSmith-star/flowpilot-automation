@@ -43,3 +43,4 @@ __pycache__/
 htmlcov/
 python-service/.venv/
 *.egg-info/
+signalforge-output/

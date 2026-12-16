@@ -25,13 +25,14 @@
 ### ۱۵ امتیاز — Python و API و پردازش داده ✅
 
 - سرویس Python مستقل: [`python-service/`](../python-service/README.md) — FastAPI با endpointهای `/health`، `/stats`، `/analyze/runs`، `/data/clean`، `/fx/convert`
+- ماژول استخراج داده (بخشی از همین پروژه، نه پروژه‌ی جدا): [`signalforge/`](../signalforge/README.md) — کراولر مقاوم با timeout/retry، احترام به `robots.txt`، حذف تکراری با URL کانونیکال + هش محتوا، و گزارش کیفیت داده؛ دمو و تست‌ها روی سرور لوکال مجاز اجرا می‌شوند (`signalforge demo`)
 - پردازش داده واقعی: پاک‌سازی/اعتبارسنجی رکورد، تبدیل ارز، تحلیل تاریخچه‌ی اجراها از دیتابیس SQLite خود پروژه (فقط خواندنی)
 - API اصلی: جدول کامل endpointها در README و صفحه `/docs`؛ همه با envelope خطای یکدست `{"error":{code,message}}`
 
 ### ۱۵ امتیاز — تست خودکار و مدیریت خطا ✅
 
-- تست خودکار: **۵۳ تست TypeScript** (`npm test`) + **۱۷ تست Python** (`pytest`)؛ coverage با v8 در CI به‌صورت artifact ذخیره می‌شود
-- گیت‌های کیفیت در CI: lint ← typecheck ← تست با coverage ← بیلد production، به‌علاوه‌ی job مستقل Python
+- تست خودکار: **۵۳ تست TypeScript** (`npm test`) + **۱۷ تست Python** (`python-service`) + **۲۴ تست SignalForge**؛ coverage با v8 در CI به‌صورت artifact ذخیره می‌شود
+- گیت‌های کیفیت در CI: lint ← typecheck ← تست با coverage ← بیلد production، به‌علاوه‌ی jobهای مستقل Python و SignalForge
 - مدیریت خطا: کدهای خطای پایدار موتور، retry/backoff، timeout، سیاست‌های `stop/continue/fallback`، راه‌های بازیابی (resume/rerun) — جدول کامل در [`docs/ERROR_HANDLING.md`](ERROR_HANDLING.md)
 
 ### ۱۵ امتیاز — GitHub مرتب و نصب مستقل ✅
@@ -60,5 +61,6 @@
 ```bash
 npm ci && npm run lint && npm run typecheck && npm test && npm run build   # سمت TypeScript
 cd python-service && pip install -r requirements-dev.txt && pytest -q       # سمت Python
+cd signalforge && pip install -e ".[dev]" && pytest -q                      # SignalForge (آفلاین)
 npm start & npm run smoke                                                    # سرتاسری روی سرور زنده
 ```
